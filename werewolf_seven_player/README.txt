@@ -4,8 +4,8 @@
 啟動：python app.py
 瀏覽器開啟 http://127.0.0.1:5000
 
-公開上線（Render）：將本資料夾內容推送到 GitHub 儲存庫，在 Render
-選擇 New > Blueprint，連結該儲存庫並套用 render.yaml。部署完成後，
+公開上線（Render）：在 Render 選擇 New > Blueprint，連結本專案 GitHub
+儲存庫並套用根目錄的 render.yaml。部署完成後，
 Render 會提供可分享的 HTTPS 網址，玩家透過同一網址建立或加入房間。
 設定會產生隨機 SECRET_KEY，且只允許同源 Socket.IO 連線。
 正式環境會隱藏並拒絕開發用測試房間功能。

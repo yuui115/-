@@ -97,9 +97,11 @@ WOLF_KILL_ROLES = set(WOLF_ROLES) - {'隱狼', '石像鬼'}
 
 def room_code_new():
     """產生不重複的六位房間代碼。"""
+    alphabet = string.ascii_uppercase + string.digits
     while True:
         code = ''.join(
-            random.choices(string.ascii_uppercase + string.digits, k=6)
+            secrets.choice(alphabet)
+            for _ in range(6)
         )
 
         if code not in rooms:

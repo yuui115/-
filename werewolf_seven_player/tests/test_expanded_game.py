@@ -197,11 +197,30 @@ class ExpandedGameTests(unittest.TestCase):
         self.assertFalse(saved['sheriff_enabled'])
         self.assertEqual(game.rooms[code]['player_count'], 6)
 
+    def test_room_code_is_generated_and_returned_when_room_is_created(self):
+        host = self.new_client()
+        host.emit(
+            'create_room',
+            {'name': 'Host'}
+        )
+
+        created = self.event(host, 'room_created')
+        code = created['room_code']
+
+        self.assertRegex(code, r'^[A-Z0-9]{6}$')
+        self.assertEqual(created['host_mode'], 'player')
+        self.assertEqual(created['player_number'], 1)
+        self.assertIn(code, game.rooms)
+        self.assertEqual(game.rooms[code]['code'], code)
+
     def test_lobby_renders_full_player_range_and_role_controls(self):
         response = game.app.test_client().get('/')
 
         self.assertEqual(response.status_code, 200)
         html = response.get_data(as_text=True)
+        self.assertRegex(html, r'建立房間\s*</button>')
+        self.assertIn('加入現有房間', html)
+        self.assertIn('id="room-code"', html)
         self.assertIn('value="18"', html)
         self.assertIn('id="role-setup-fields"', html)
         self.assertIn('id="sheriff-enabled"', html)

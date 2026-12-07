@@ -2,6 +2,7 @@ services:
   - type: web
     name: werewolf-online
     runtime: python
+    rootDir: werewolf_seven_player
     plan: free
     buildCommand: pip install -r requirements.txt
     startCommand: gunicorn --bind 0.0.0.0:$PORT --worker-class gthread --workers 1 --threads 100 app:app
