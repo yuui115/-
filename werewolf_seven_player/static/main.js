@@ -14,7 +14,13 @@ let isHost = false;
 let hostMode = 'player';
 
 let currentPhase = 'lobby';
+let currentNightStage = null;
 let publicPlayers = [];
+let playerCount = 7;
+let sheriffCandidates = [];
+let sheriffVoted = false;
+let roleActionPrompt = null;
+let hostResolutionKind = null;
 
 let witchSubmitted = false;
 let seerSubmitted = false;
@@ -25,6 +31,67 @@ let isTestMode = false;
 let isTestView = false;
 let testPlayerViews = [];
 let testSelectedNumber = null;
+const formalRecoveryStorageKey = 'werewolf-formal-recovery';
+const roleChoices = [
+    '狼人', '狼王', '隱狼', '白狼王', '狼美人', '惡靈騎士',
+    '石像鬼', '血月使徒', '預言家', '女巫', '獵人', '守衛',
+    '白痴', '訓熊師', '禁言長老', '攝夢人', '騎士', '魔術師',
+    '獵魔人', '烏鴉', '守墓人', '占卜師', '平民', '老流氓',
+    '野孩子', '盜賊', '炸彈人', '丘比特'
+];
+const rolePresets = {
+    6: [2, 2, 2],
+    7: [2, 2, 3],
+    8: [3, 3, 2],
+    9: [3, 3, 3],
+    10: [3, 3, 4],
+    11: [4, 4, 3],
+    12: [4, 4, 4],
+    13: [4, 4, 5],
+    14: [5, 5, 4],
+    15: [5, 5, 5],
+    16: [5, 5, 6],
+    17: [6, 6, 5],
+    18: [6, 6, 6]
+};
+const defaultGodRoles = [
+    '預言家', '女巫', '獵人', '守衛', '白痴', '訓熊師',
+    '禁言長老', '攝夢人', '騎士', '魔術師', '獵魔人',
+    '烏鴉', '守墓人', '占卜師'
+];
+
+
+function saveFormalRecovery(data) {
+    const recovery = {
+        room_code: data.room_code,
+        host_token: data.host_recovery_token || null,
+        player_token: data.player_recovery_token || null
+    };
+
+    if (recovery.host_token || recovery.player_token) {
+        localStorage.setItem(
+            formalRecoveryStorageKey,
+            JSON.stringify(recovery)
+        );
+    }
+}
+
+
+function readFormalRecovery() {
+    const saved = localStorage.getItem(formalRecoveryStorageKey);
+
+    if (!saved) {
+        return null;
+    }
+
+    try {
+        return JSON.parse(saved);
+    } catch (error) {
+        localStorage.removeItem(formalRecoveryStorageKey);
+        toast('重連資料無法讀取，請重新加入房間。');
+        return null;
+    }
+}
 
 // 從網址判斷是否為測試玩家視窗
 const pathParts = window.location.pathname.split('/').filter(Boolean);
@@ -42,6 +109,14 @@ if (pathParts.length === 3 && pathParts[0] === 'test') {
             room_code: roomCode,
             token: testToken
         });
+    });
+} else {
+    socket.on('connect', () => {
+        const recovery = readFormalRecovery();
+
+        if (recovery) {
+            socket.emit('formal_reconnect', recovery);
+        }
     });
 }
 
@@ -114,6 +189,192 @@ function setOptions(id, players, allowSelf = true, addNone = false) {
         select.appendChild(option);
     }
 
+
+    function rolesForPreset(count) {
+        const [wolves, gods, civilians] = rolePresets[count];
+
+        return [
+            ...Array(wolves).fill('狼人'),
+            ...defaultGodRoles.slice(0, gods),
+            ...Array(civilians).fill('平民')
+        ];
+    }
+
+
+    function renderRoleSetup(roles, count) {
+        const container = $('role-setup-fields');
+        container.innerHTML = '';
+        playerCount = Number(count) || playerCount;
+
+        roles.forEach((role, index) => {
+            const label = document.createElement('label');
+            const select = document.createElement('select');
+            const optionLabel = document.createElement('span');
+
+            optionLabel.textContent = `玩家 ${index + 1} 身份`;
+            select.dataset.roleIndex = index;
+            select.setAttribute('aria-label', `玩家 ${index + 1} 身份`);
+
+            roleChoices.forEach(choice => {
+                const option = document.createElement('option');
+                option.value = choice;
+                option.textContent = choice;
+                option.selected = choice === role;
+                select.appendChild(option);
+            });
+
+            label.append(optionLabel, select);
+            container.appendChild(label);
+        });
+
+        $('config-player-count').value = String(playerCount);
+        $('player-count').textContent =
+            `（${publicPlayers.length}/${playerCount}）`;
+    }
+
+
+    function selectedRoleSetup() {
+        return Array.from(
+            $('role-setup-fields').querySelectorAll('select')
+        ).map(select => select.value);
+    }
+
+
+    function applyRoomConfig(data) {
+        if (data.player_count) {
+            playerCount = Number(data.player_count);
+        }
+
+        if (Array.isArray(data.role_setup) && data.role_setup.length) {
+            renderRoleSetup(data.role_setup, playerCount);
+        }
+
+        if (typeof data.sheriff_enabled === 'boolean') {
+            $('sheriff-enabled').checked = data.sheriff_enabled;
+        }
+    }
+
+
+    function setSelectOptions(select, options, allowNone = false) {
+        select.innerHTML = '';
+
+        if (allowNone) {
+            const none = document.createElement('option');
+            none.value = '';
+            none.textContent = '不使用';
+            select.appendChild(none);
+        }
+
+
+        function renderRoleActionPrompt(data) {
+            roleActionPrompt = data;
+            if (data.role !== myRole) {
+                return;
+            }
+
+            $('role-action-title').textContent = `${data.role}行動`;
+            $('role-action-description').textContent = data.description || '';
+            const container = $('role-action-fields');
+            container.innerHTML = '';
+
+            (data.fields || []).forEach(field => {
+                const label = document.createElement('label');
+                const select = document.createElement('select');
+                label.textContent = field.label;
+                select.dataset.actionField = field.name;
+
+                (field.options || []).forEach(item => {
+                    const option = document.createElement('option');
+                    option.value = item.value;
+                    option.textContent = item.label;
+                    select.appendChild(option);
+                });
+
+                label.appendChild(select);
+                container.appendChild(label);
+            });
+
+            if (data.known_wolves && data.known_wolves.length) {
+                $('role-action-description').textContent +=
+                    ` 其他狼人：${data.known_wolves.map(
+                        player => `${player.number} 號 ${player.name}`
+                    ).join('、')}`;
+            }
+
+            const mandatory = [
+                '丘比特', '野孩子', '狼美人', '攝夢人', '石像鬼'
+            ].includes(data.role);
+            $('pass-role-action').classList.toggle('hidden', mandatory);
+            $('submit-role-action').disabled = !!data.submitted;
+            $('pass-role-action').disabled = !!data.submitted;
+            show('role-action-area');
+        }
+
+
+        function renderDeathActionPrompt(data) {
+            $('death-action-title').textContent =
+                `${data.role}（${data.shooter_number} 號）死亡反擊`;
+            setSelectOptions(
+                $('death-action-target'),
+                data.targets || []
+            );
+            show('death-action-area');
+        }
+
+
+        function renderHostResolutionPrompt(kind, options) {
+            hostResolutionKind = kind;
+            $('host-resolution-area').querySelector('h3').textContent =
+                kind === 'sheriff_transfer'
+                    ? '主持人：警長徽章傳遞'
+                    : '主持人：血月使徒最後一擊';
+            $('submit-sheriff-transfer').classList.toggle(
+                'hidden',
+                kind !== 'sheriff_transfer'
+            );
+            $('destroy-sheriff-badge').classList.toggle(
+                'hidden',
+                kind !== 'sheriff_transfer'
+            );
+            $('submit-blood-moon-kill').classList.toggle(
+                'hidden',
+                kind !== 'blood_moon_final'
+            );
+            setSelectOptions(
+                $('host-target-select'),
+                (options || []).map(item => ({
+                    value: item.number || item.value,
+                    label: item.label || `${item.number} 號｜${item.name}`
+                }))
+            );
+            show('host-resolution-area');
+        }
+
+
+        function submitRoleAction(pass = false) {
+            const data = { pass };
+
+            $('role-action-fields')
+                .querySelectorAll('select')
+                .forEach(select => {
+                    const value = select.value;
+                    data[select.dataset.actionField] =
+                        select.dataset.actionField.startsWith('target_number')
+                            ? Number(value)
+                            : value;
+                });
+
+            emitRoom('role_action', data);
+        }
+
+        (options || []).forEach(item => {
+            const option = document.createElement('option');
+            option.value = item.value;
+            option.textContent = item.label;
+            select.appendChild(option);
+        });
+    }
+
     players
         .filter(player => {
             return (
@@ -141,7 +402,7 @@ function updatePlayers(players) {
     publicPlayers = players || publicPlayers;
 
     $('player-count').textContent =
-        `（${publicPlayers.length}/7）`;
+        `（${publicPlayers.length}/${isTestMode || isTestView ? 7 : playerCount}）`;
 
     $('player-list').innerHTML = '';
 
@@ -151,6 +412,8 @@ function updatePlayers(players) {
         li.textContent =
             `${player.number} 號｜${player.name}`
             + (player.is_host ? ' 👑 房主' : '')
+            + (player.is_sheriff ? ' ★ 警長' : '')
+            + (player.silenced ? '｜禁言' : '')
             + (player.alive === false ? '（已出局）' : '');
 
         if (player.alive === false) {
@@ -170,6 +433,8 @@ function updatePlayers(players) {
         li.textContent =
             `${player.number} 號｜${player.name}｜`
             + `${player.alive === false ? '已出局' : '存活'}`
+            + (player.is_sheriff ? '｜警長' : '')
+            + (player.silenced ? '｜禁言' : '')
             + (player.has_voted ? '｜已投票' : '');
 
         if (player.alive === false) {
@@ -191,12 +456,18 @@ function phaseName(phase) {
     const names = {
         lobby: '等待玩家加入',
         ready: '準備開始',
+        night_actions: `夜晚｜${currentNightStage || '行動'}`,
         night_wolves: '夜晚｜狼人行動',
         night_witch: '夜晚｜女巫行動',
         night_seer: '夜晚｜預言家查驗',
+        day_sheriff_candidates: '白天｜警長候選',
+        day_sheriff_vote: '白天｜警長投票',
         day_discussion: '白天｜討論',
         day_vote: '白天｜投票',
         day_result: '白天｜結算',
+        death_action: '死亡反擊',
+        sheriff_transfer: '警長徽章傳遞',
+        blood_moon_final: '血月使徒最後一晚',
         ended: '遊戲結束'
     };
 
@@ -208,8 +479,9 @@ function phaseName(phase) {
 // 4. 遊戲階段管理
 // ============================================================
 
-function updatePhase(phase, message) {
+function updatePhase(phase, message, nightStage = currentNightStage) {
     currentPhase = phase;
+    currentNightStage = nightStage;
 
     $('phase-label').textContent = phaseName(phase);
 
@@ -222,6 +494,11 @@ function updatePhase(phase, message) {
         'witch-area',
         'seer-area',
         'vote-area',
+        'role-action-area',
+        'sheriff-area',
+        'day-abilities-area',
+        'death-action-area',
+        'host-resolution-area',
         'host-controls'
     ].forEach(hide);
 
@@ -231,12 +508,95 @@ function updatePhase(phase, message) {
         isHost
         && !isTestView
         && !['lobby', 'ended'].includes(phase)
+        && ![
+            'death_action', 'sheriff_transfer', 'blood_moon_final'
+        ].includes(phase)
     ) {
         show('host-controls');
     }
 
+    if (phase === 'day_sheriff_candidates' || phase === 'day_sheriff_vote') {
+        show('sheriff-area');
+        $('sheriff-candidates-list').textContent = sheriffCandidates.length
+            ? `候選人：${sheriffCandidates.map(item => `${item.number} 號 ${item.name}`).join('、')}`
+            : '目前尚無候選人。';
+        setSelectOptions(
+            $('sheriff-vote-target'),
+            sheriffCandidates.map(item => ({
+                value: item.number,
+                label: `${item.number} 號｜${item.name}`
+            }))
+        );
+        $('toggle-sheriff-candidate').classList.toggle(
+            'hidden',
+            phase !== 'day_sheriff_candidates'
+        );
+        $('sheriff-vote-target').classList.toggle(
+            'hidden',
+            phase !== 'day_sheriff_vote'
+        );
+        $('submit-sheriff-vote').classList.toggle(
+            'hidden',
+            phase !== 'day_sheriff_vote'
+        );
+        const me = publicPlayers.find(player => player.number === myNumber);
+        const canNominate = !!me && me.alive !== false;
+        const canVoteSheriff =
+            !!me && me.alive !== false && me.can_vote !== false;
+        $('toggle-sheriff-candidate').classList.toggle(
+            'hidden',
+            phase !== 'day_sheriff_candidates' || !canNominate
+        );
+        $('sheriff-vote-target').classList.toggle(
+            'hidden',
+            phase !== 'day_sheriff_vote' || !canVoteSheriff
+        );
+        $('submit-sheriff-vote').classList.toggle(
+            'hidden',
+            phase !== 'day_sheriff_vote' || !canVoteSheriff
+        );
+        $('submit-sheriff-vote').disabled = sheriffVoted;
+    }
+
+    const daytimePhases = [
+        'day_sheriff_candidates', 'day_sheriff_vote',
+        'day_discussion', 'day_vote'
+    ];
+    const wolfRoles = [
+        '狼人', '狼王', '隱狼', '白狼王', '狼美人',
+        '惡靈騎士', '石像鬼', '血月使徒'
+    ];
+    if (
+        daytimePhases.includes(phase)
+        && (myRole === '騎士' || wolfRoles.includes(myRole))
+    ) {
+        show('day-abilities-area');
+        setOptions('day-ability-target', publicPlayers, false, false);
+        setOptions('explosion-target', publicPlayers, false, false);
+        $('submit-knight-duel').classList.toggle(
+            'hidden',
+            myRole !== '騎士'
+        );
+        $('explosion-target').classList.toggle(
+            'hidden',
+            myRole !== '白狼王'
+        );
+        $('submit-wolf-explode').classList.toggle(
+            'hidden',
+            !wolfRoles.includes(myRole)
+            || ['隱狼', '惡靈騎士', '狼美人', '石像鬼'].includes(myRole)
+        );
+    }
+
     // 狼人階段
-    if (phase === 'night_wolves' && myRole === '狼人') {
+    if (
+        (phase === 'night_wolves' && myRole === '狼人')
+        || (
+            phase === 'night_actions'
+            && nightStage === '狼人'
+            && wolfRoles.includes(myRole)
+        )
+    ) {
         show('werewolf-area');
 
         emitRoom('get_werewolf_targets');
@@ -249,6 +609,10 @@ function updatePhase(phase, message) {
         && !witchSubmitted
     ) {
         show('witch-area');
+    }
+
+    if (phase === 'night_actions' && roleActionPrompt) {
+        renderRoleActionPrompt(roleActionPrompt);
     }
 
     // 預言家階段
@@ -275,6 +639,7 @@ function updatePhase(phase, message) {
             return (
                 player.number === myNumber
                 && player.alive !== false
+                && player.can_vote !== false
             );
         })
         && !voted
@@ -296,7 +661,9 @@ function updatePhase(phase, message) {
         night_seer: '結算夜晚',
         day_discussion: '開始投票',
         day_vote: '結算投票',
-        day_result: '開始下一晚'
+        day_result: '開始下一晚',
+        day_sheriff_candidates: '結束候選登記',
+        day_sheriff_vote: '結算警長選舉'
     };
 
     $('advance-phase').textContent =
@@ -355,6 +722,7 @@ function enterRoom(data) {
     isHost = !!data.is_host || isHost;
 
     hostMode = data.host_mode || hostMode;
+    applyRoomConfig(data);
 
     $('room-code').textContent = roomCode;
 
@@ -368,16 +736,22 @@ function enterRoom(data) {
 
     updatePlayers(data.players || []);
 
-    if (isHost && data.phase === 'lobby') {
+    if (isHost && data.phase === 'lobby' && !data.test_mode) {
         show('start-game');
+        show('game-config');
+        $('start-game').textContent =
+            `開始遊戲（需 ${playerCount} 名玩家）`;
     } else {
         hide('start-game');
+        hide('game-config');
     }
 
     $('lobby-hint').textContent =
         isHost
-            ? '你是房主／主持人；玩家滿七人後可開始。'
-            : '等待房主開始；必須剛好七名玩家。';
+            ? `你是房主／主持人；玩家滿 ${playerCount} 人後可開始。`
+            : `等待房主開始；必須剛好 ${playerCount} 名玩家。`;
+    $('start-game').textContent =
+        `開始遊戲（需 ${playerCount} 名玩家）`;
 }
 
 
@@ -750,8 +1124,89 @@ $('start-game').onclick = () => {
     emitRoom('start_game');
 };
 
+$('config-player-count').onchange = event => {
+    const count = Number(event.target.value);
+    renderRoleSetup(rolesForPreset(count), count);
+    $('lobby-hint').textContent =
+        `已載入 ${count} 人預設陣容；調整後請儲存設定。`;
+};
+
+$('save-game-config').onclick = () => {
+    emitRoom('update_game_config', {
+        player_count: playerCount,
+        role_setup: selectedRoleSetup(),
+        sheriff_enabled: $('sheriff-enabled').checked
+    });
+};
+
 $('advance-phase').onclick = () => {
     emitRoom('advance_phase');
+};
+
+$('toggle-sheriff-candidate').onclick = () => {
+    const isCandidate = sheriffCandidates.some(
+        candidate => candidate.number === myNumber
+    );
+    emitRoom('sheriff_candidate', { candidate: !isCandidate });
+};
+
+$('submit-sheriff-vote').onclick = () => {
+    const candidate = $('sheriff-vote-target').value;
+    if (!candidate) {
+        return toast('目前沒有可投票的警長候選人。');
+    }
+    emitRoom('sheriff_vote', { candidate_seat: Number(candidate) });
+};
+
+$('submit-knight-duel').onclick = () => {
+    const target = $('day-ability-target').value;
+    if (!target) {
+        return toast('請選擇決鬥目標。');
+    }
+    emitRoom('knight_duel', { target_number: Number(target) });
+};
+
+$('submit-wolf-explode').onclick = () => {
+    const target = $('explosion-target').value;
+    if (myRole === '白狼王' && !target) {
+        return toast('白狼王自爆時必須選擇擊殺目標。');
+    }
+    emitRoom('wolf_explode', {
+        target_number: target ? Number(target) : null
+    });
+};
+
+$('submit-role-action').onclick = () => submitRoleAction(false);
+$('pass-role-action').onclick = () => submitRoleAction(true);
+
+$('submit-death-action').onclick = () => {
+    const target = $('death-action-target').value;
+    if (!target) {
+        return toast('請選擇反擊目標。');
+    }
+    emitRoom('death_action', { target_number: Number(target) });
+};
+
+$('submit-sheriff-transfer').onclick = () => {
+    const number = $('host-target-select').value;
+    if (!number) {
+        return toast('請選擇警長繼任者。');
+    }
+    emitRoom('sheriff_transfer', { player_number: Number(number) });
+};
+
+$('destroy-sheriff-badge').onclick = () => {
+    emitRoom('sheriff_transfer', { player_number: null });
+};
+
+$('submit-blood-moon-kill').onclick = () => {
+    const number = $('host-target-select').value;
+    if (!number) {
+        return toast('請選擇最後一擊的目標。');
+    }
+    emitRoom('blood_moon_final_kill', {
+        target_number: Number(number)
+    });
 };
 
 $('test-select-player').onclick = selectTestPlayer;
@@ -866,6 +1321,8 @@ socket.on('room_created', data => {
     isHost = true;
     hostMode = data.host_mode;
 
+    saveFormalRecovery(data);
+
     enterRoom(data);
 });
 
@@ -874,9 +1331,80 @@ socket.on('join_success', data => {
     isHost = false;
     hostMode = data.host_mode || 'player';
 
+    saveFormalRecovery(data);
+
     enterRoom(data);
 
     toast(`已加入房間，玩家編號 ${myNumber}。`);
+});
+
+socket.on('room_config_saved', data => {
+    applyRoomConfig(data);
+    $('lobby-hint').textContent =
+        `設定已儲存：${playerCount} 人，角色陣容共 ${data.role_setup.length} 張。`;
+    toast('遊戲設定已儲存。');
+});
+
+socket.on('game_config_update', data => {
+    applyRoomConfig(data);
+    $('lobby-hint').textContent =
+        `等待房主開始；必須剛好 ${playerCount} 名玩家。`;
+});
+
+
+socket.on('reconnect_success', data => {
+    isTestMode = false;
+    roomCode = data.room_code;
+    myNumber = data.player_number ?? null;
+    myRole = data.role || null;
+    isHost = !!data.is_host;
+    hostMode = data.host_mode || 'player';
+    witchSubmitted = !!data.witch_submitted;
+    seerSubmitted = !!data.seer_submitted;
+    voted = !!data.has_voted;
+    sheriffVoted = !!data.sheriff_voted;
+    applyRoomConfig(data);
+    currentNightStage = data.night_stage || null;
+
+    enterRoom({
+        room_code: data.room_code,
+        player_number: data.player_number,
+        is_host: data.is_host,
+        host_mode: data.host_mode,
+        players: data.players,
+        phase: data.phase,
+        player_count: data.player_count,
+        role_setup: data.role_setup,
+        sheriff_enabled: data.sheriff_enabled
+    });
+
+    if (!data.started) {
+        toast('已重新連線至房間。');
+        return;
+    }
+
+    show('game-panel');
+    show('log-panel');
+    hide('start-game');
+
+    if (myRole) {
+        show('role-card');
+        $('my-role').textContent = myRole;
+        $('my-number').textContent = `你的編號：${myNumber}`;
+    } else {
+        hide('role-card');
+        msg('你是主持人，負責控制遊戲階段。');
+    }
+
+    $('night-label').textContent = `第 ${data.night_number} 夜`;
+    updatePhase(data.phase);
+    toast('已重新連線，遊戲狀態已恢復。');
+});
+
+
+socket.on('reconnect_failed', data => {
+    localStorage.removeItem(formalRecoveryStorageKey);
+    toast(data.message || '無法恢復房間，請重新加入。');
 });
 
 
@@ -891,9 +1419,22 @@ socket.on('player_list_update', data => {
 
 socket.on('state_update', data => {
     updatePlayers(data.players);
+    applyRoomConfig(data);
+    sheriffCandidates = data.sheriff_candidates || sheriffCandidates;
+    if (currentPhase === 'day_sheriff_vote') {
+        const me = publicPlayers.find(player => player.number === myNumber);
+        sheriffVoted = !!(me && me.has_voted);
+        $('submit-sheriff-vote').disabled = sheriffVoted;
+    }
 
-    if (data.phase && data.phase !== currentPhase) {
-        updatePhase(data.phase);
+    if (
+        data.phase
+        && (
+            data.phase !== currentPhase
+            || (data.night_stage || null) !== currentNightStage
+        )
+    ) {
+        updatePhase(data.phase, null, data.night_stage || null);
     }
 
     if (data.night_number) {
@@ -915,6 +1456,8 @@ socket.on('game_started', data => {
     hostMode = data.host_mode || hostMode;
 
     myNumber = data.player_number ?? myNumber;
+    hide('game-config');
+    playerCount = publicPlayers.length || playerCount;
 
     updatePlayers(data.players || publicPlayers);
 
@@ -951,6 +1494,8 @@ socket.on('test_room_created', data => {
     isTestMode = true;
     isTestView = false;
     isHost = true;
+
+    localStorage.removeItem(formalRecoveryStorageKey);
 
     roomCode = data.room_code;
 
@@ -1110,7 +1655,7 @@ socket.on('test_game_reset', data => {
 // ============================================================
 
 socket.on('phase_update', data => {
-    updatePhase(data.phase, data.message);
+    updatePhase(data.phase, data.message, data.night_stage || null);
 
     log(data.message || phaseName(data.phase));
 });
@@ -1120,6 +1665,8 @@ socket.on('night_started', data => {
     witchSubmitted = false;
     seerSubmitted = false;
     voted = false;
+    roleActionPrompt = null;
+    hide('role-action-area');
 
     if (data.night_number) {
         $('night-label').textContent =
@@ -1127,8 +1674,9 @@ socket.on('night_started', data => {
     }
 
     updatePhase(
-        'night_wolves',
-        `第 ${data.night_number || 1} 夜開始。`
+        isTestMode ? 'night_wolves' : 'night_actions',
+        `第 ${data.night_number || 1} 夜開始。`,
+        null
     );
 
     if (myRole === '狼人') {
@@ -1144,6 +1692,7 @@ socket.on('night_started', data => {
 // ============================================================
 
 socket.on('werewolf_targets', data => {
+    show('werewolf-area');
     setOptions(
         'wolf-target',
         (data.targets || []).map(player => ({
@@ -1182,15 +1731,37 @@ socket.on('werewolf_action_update', data => {
     }
 });
 
+socket.on('role_stage_progress', data => {
+    if (isHost) {
+        msg(
+            `${data.stage}階段進度：`
+            + `${data.completed}/${data.total} 人已完成。`
+        );
+    }
+});
+
+socket.on('sheriff_vote_progress', data => {
+    if (isHost) {
+        $('vote-progress').textContent =
+            `警長投票：${data.voted}/${data.total} 人已投票。`;
+    }
+});
+
 
 // ============================================================
 // 24. Socket.IO：女巫行動
 // ============================================================
 
 socket.on('witch_started', data => {
-    updatePhase('night_witch', '女巫階段。');
+    updatePhase(
+        isTestMode ? 'night_witch' : 'night_actions',
+        '女巫階段。',
+        isTestMode ? null : '女巫'
+    );
 
     if (data.role === '女巫' && !data.is_moderator) {
+        witchSubmitted = !!data.submitted;
+
         $('wolf-victim-info').textContent =
             data.wolf_target
                 ? `狼人襲擊目標：${data.wolf_target.number} 號｜${data.wolf_target.name}`
@@ -1212,7 +1783,11 @@ socket.on('witch_started', data => {
             true
         );
 
-        show('witch-area');
+        if (witchSubmitted) {
+            hide('witch-area');
+        } else {
+            show('witch-area');
+        }
     }
 });
 
@@ -1240,9 +1815,15 @@ socket.on('witch_action_update', data => {
 // ============================================================
 
 socket.on('seer_started', data => {
-    updatePhase('night_seer', '預言家階段。');
+    updatePhase(
+        isTestMode ? 'night_seer' : 'night_actions',
+        '預言家階段。',
+        isTestMode ? null : '預言家'
+    );
 
     if (data.role === '預言家' && !data.is_moderator) {
+        seerSubmitted = !!data.submitted;
+
         setOptions(
             'seer-target',
             publicPlayers,
@@ -1250,7 +1831,11 @@ socket.on('seer_started', data => {
             false
         );
 
-        show('seer-area');
+        if (seerSubmitted) {
+            hide('seer-area');
+        } else {
+            show('seer-area');
+        }
     }
 });
 
@@ -1281,6 +1866,151 @@ socket.on('seer_action_update', data => {
     if (isHost) {
         msg(data.message || '預言家已完成查驗。');
     }
+});
+
+
+socket.on('role_action_prompt', data => {
+    if (
+        data.role === '隱狼'
+        && data.known_wolves
+        && data.known_wolves.length
+    ) {
+        roleActionPrompt = null;
+        hide('role-action-area');
+        const names = data.known_wolves.map(
+            player => `${player.number} 號 ${player.name}`
+        ).join('、');
+        const message = `第一晚你得知其他狼人：${names}。`;
+        msg(message);
+        log(message);
+        return;
+    }
+    renderRoleActionPrompt(data);
+});
+
+
+socket.on('role_action_success', data => {
+    roleActionPrompt = null;
+    hide('role-action-area');
+    msg(data.message || '角色行動已提交。');
+    toast(data.message || '角色行動已提交。');
+    if (data.targets) {
+        log(
+            `占卜師綁定：${data.targets.map(
+                player => `${player.number} 號 ${player.name}`
+            ).join('、')}`
+        );
+    }
+});
+
+
+socket.on('player_number_update', data => {
+    myNumber = Number(data.number);
+    $('my-number').textContent = `你的編號：${myNumber}`;
+    updatePlayers(publicPlayers);
+});
+
+
+socket.on('role_changed', data => {
+    myRole = data.role;
+    $('my-role').textContent = myRole;
+    if (data.message) {
+        msg(data.message);
+        toast(data.message);
+        log(data.message);
+    }
+});
+
+
+socket.on('role_revealed', data => {
+    const message = data.message
+        || `${data.number} 號玩家翻開身份：${data.role}`;
+    msg(message);
+    log(message);
+});
+
+
+socket.on('roles_revealed', data => {
+    const message = (data.players || []).map(
+        player => `${player.number} 號 ${player.name} 是${player.role}`
+    ).join('；');
+    msg(`騎士決鬥揭露身份：${message}`);
+    log(`騎士決鬥揭露身份：${message}`);
+});
+
+
+socket.on('role_effect', data => {
+    msg(data.message);
+    log(data.message);
+});
+
+socket.on('gravekeeper_result', data => {
+    const message = (
+        `守墓人得知：${data.number} 號玩家屬於${data.faction}。`
+    );
+    msg(message);
+    log(message);
+    toast(message);
+});
+
+
+socket.on('sheriff_candidates_update', data => {
+    sheriffCandidates = data || [];
+    if (currentPhase === 'day_sheriff_candidates'
+        || currentPhase === 'day_sheriff_vote') {
+        updatePhase(currentPhase, null, null);
+    }
+});
+
+
+socket.on('sheriff_vote_success', data => {
+    sheriffVoted = true;
+    $('submit-sheriff-vote').disabled = true;
+    toast(data.message);
+});
+
+
+socket.on('sheriff_election_result', data => {
+    sheriffCandidates = [];
+    updatePlayers(data.players || publicPlayers);
+    msg(data.message);
+    log(data.message);
+});
+
+
+socket.on('death_action_prompt', data => {
+    renderDeathActionPrompt(data);
+});
+
+
+socket.on('host_death_action_prompt', data => {
+    renderDeathActionPrompt(data);
+});
+
+
+socket.on('death_action_result', data => {
+    hide('death-action-area');
+    updatePlayers(data.players || publicPlayers);
+    msg(data.message);
+    log(data.message);
+});
+
+
+socket.on('sheriff_transfer_prompt', data => {
+    renderHostResolutionPrompt('sheriff_transfer', data.players);
+});
+
+
+socket.on('blood_moon_final_prompt', data => {
+    renderHostResolutionPrompt('blood_moon_final', data.targets);
+});
+
+
+socket.on('sheriff_transfer_result', data => {
+    hide('host-resolution-area');
+    updatePlayers(data.players || publicPlayers);
+    msg(data.message);
+    log(data.message);
 });
 
 
@@ -1335,9 +2065,17 @@ socket.on('vote_progress', data => {
 socket.on('vote_result', data => {
     updatePlayers(data.players || publicPlayers);
 
-    msg(data.message);
+    const counts = data.vote_counts
+        ? Object.entries(data.vote_counts)
+            .map(([number, points]) => `${number} 號 ${points / 2} 票`)
+            .join('、')
+        : '';
+    const resultMessage = counts
+        ? `${data.message} 計票：${counts}。`
+        : data.message;
+    msg(resultMessage);
 
-    log(data.message);
+    log(resultMessage);
 
     hide('vote-area');
 });

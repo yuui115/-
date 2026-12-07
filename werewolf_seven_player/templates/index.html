@@ -6,7 +6,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
 
-    <title>狼人殺 Online｜七人局</title>
+    <title>狼人殺 Online</title>
 
     <link
         rel="stylesheet"
@@ -25,8 +25,7 @@
     <header>
         <h1>狼人殺 Online</h1>
         <p>
-            七人基本局：狼人 × 2、女巫 × 1、
-            預言家 × 1、村民 × 3
+            6–18 人自訂角色局，房主可從人數預設開始調整陣容
         </p>
     </header>
 
@@ -77,6 +76,7 @@
 
         <hr>
 
+        {% if show_test_tools %}
         <h3>開發測試</h3>
 
         <p class="muted">
@@ -87,6 +87,7 @@
         <button id="create-test-room">
             建立測試房間
         </button>
+        {% endif %}
 
     </section>
 
@@ -126,8 +127,35 @@
 
         <p id="lobby-hint" class="muted"></p>
 
+        <section id="game-config" class="action-area hidden">
+            <h3>遊戲設定</h3>
+
+            <label for="config-player-count">玩家人數（6–18）</label>
+            <select id="config-player-count">
+                {% for count in range(6, 19) %}
+                <option value="{{ count }}">{{ count }} 人</option>
+                {% endfor %}
+            </select>
+
+            <label>角色陣容（每格一張身份牌）</label>
+            <div id="role-setup-fields"></div>
+            <p class="muted">
+                變更人數會先載入對應預設；特殊角色不能重複，
+                狼人與平民可重複。
+            </p>
+
+            <label class="checkbox-line">
+                <input type="checkbox" id="sheriff-enabled" checked>
+                啟用第一天警長選舉與警長 1.5 票
+            </label>
+
+            <button id="save-game-config" class="secondary">
+                儲存遊戲設定
+            </button>
+        </section>
+
         <button id="start-game" class="hidden">
-            開始遊戲（需 7 名玩家）
+            開始遊戲
         </button>
 
     </section>
@@ -382,6 +410,59 @@
 
             <p id="vote-progress" class="muted"></p>
 
+        </section>
+
+
+        <!-- 特殊角色與附加規則 -->
+
+        <section id="role-action-area" class="action-area hidden">
+            <h3 id="role-action-title">角色行動</h3>
+            <p id="role-action-description" class="muted"></p>
+            <div id="role-action-fields"></div>
+            <button id="submit-role-action">提交行動</button>
+            <button id="pass-role-action" class="secondary">
+                本晚不發動
+            </button>
+        </section>
+
+        <section id="sheriff-area" class="action-area hidden">
+            <h3>警長選舉</h3>
+            <p id="sheriff-candidates-list" class="muted"></p>
+            <button id="toggle-sheriff-candidate" class="secondary">
+                參選／退選
+            </button>
+            <label for="sheriff-vote-target">投給候選人</label>
+            <select id="sheriff-vote-target"></select>
+            <button id="submit-sheriff-vote">投警長票</button>
+        </section>
+
+        <section id="day-abilities-area" class="action-area hidden">
+            <h3>白天角色能力</h3>
+            <label for="day-ability-target">選擇目標</label>
+            <select id="day-ability-target"></select>
+            <button id="submit-knight-duel">騎士決鬥</button>
+
+            <label for="explosion-target">白狼王自爆擊殺目標</label>
+            <select id="explosion-target"></select>
+            <button id="submit-wolf-explode">狼人自爆</button>
+        </section>
+
+        <section id="death-action-area" class="action-area hidden">
+            <h3 id="death-action-title">死亡反擊</h3>
+            <label for="death-action-target">選擇反擊目標</label>
+            <select id="death-action-target"></select>
+            <button id="submit-death-action">開槍</button>
+        </section>
+
+        <section id="host-resolution-area" class="action-area hidden">
+            <h3>主持人結算</h3>
+            <label for="host-target-select">選擇玩家</label>
+            <select id="host-target-select"></select>
+            <button id="submit-sheriff-transfer">傳遞警長徽章</button>
+            <button id="destroy-sheriff-badge" class="secondary">
+                撕毀警長徽章
+            </button>
+            <button id="submit-blood-moon-kill">血月使徒最後一擊</button>
         </section>
 
 
