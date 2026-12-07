@@ -1,0 +1,447 @@
+
+<!doctype html>
+<html lang="zh-Hant">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+
+    <title>狼人殺 Online｜七人局</title>
+
+    <link
+        rel="stylesheet"
+        href="{{ url_for('static', filename='style.css') }}"
+    >
+</head>
+
+<body>
+
+<main class="container">
+
+    <!-- ================================================== -->
+    <!-- 網站標題 -->
+    <!-- ================================================== -->
+
+    <header>
+        <h1>狼人殺 Online</h1>
+        <p>
+            七人基本局：狼人 × 2、女巫 × 1、
+            預言家 × 1、村民 × 3
+        </p>
+    </header>
+
+
+    <!-- ================================================== -->
+    <!-- 建立或加入房間 -->
+    <!-- ================================================== -->
+
+    <section id="lobby-panel" class="panel">
+
+        <h2>建立或加入房間</h2>
+
+        <label for="nickname">暱稱</label>
+        <input
+            id="nickname"
+            maxlength="16"
+            placeholder="輸入暱稱"
+        >
+
+        <div class="button-row">
+
+            <button id="create-player-room">
+                建立房間（房主參與）
+            </button>
+
+            <button
+                id="create-moderator-room"
+                class="secondary"
+            >
+                建立房間（主持人模式）
+            </button>
+
+        </div>
+
+        <hr>
+
+        <label for="room-code-input">房間代碼</label>
+
+        <input
+            id="room-code-input"
+            maxlength="6"
+            placeholder="例如 ABC123"
+        >
+
+        <button id="join-room">
+            加入房間
+        </button>
+
+        <hr>
+
+        <h3>開發測試</h3>
+
+        <p class="muted">
+            建立專用測試房間，自動產生七名虛擬玩家。
+            不會影響正式遊戲房間。
+        </p>
+
+        <button id="create-test-room">
+            建立測試房間
+        </button>
+
+    </section>
+
+
+    <!-- ================================================== -->
+    <!-- 房間資訊 -->
+    <!-- ================================================== -->
+
+    <section id="room-panel" class="panel hidden">
+
+        <div class="room-heading">
+
+            <div>
+                <h2>
+                    房間
+                    <span id="room-code"></span>
+                </h2>
+
+                <p id="room-meta"></p>
+            </div>
+
+            <button
+                id="copy-room-code"
+                class="secondary"
+            >
+                複製代碼
+            </button>
+
+        </div>
+
+        <h3>
+            玩家列表
+            <span id="player-count"></span>
+        </h3>
+
+        <ol id="player-list"></ol>
+
+        <p id="lobby-hint" class="muted"></p>
+
+        <button id="start-game" class="hidden">
+            開始遊戲（需 7 名玩家）
+        </button>
+
+    </section>
+
+
+    <!-- ================================================== -->
+    <!-- 測試模式主持人控制面板 -->
+    <!-- ================================================== -->
+
+    <section
+        id="test-control-panel"
+        class="panel hidden"
+    >
+
+        <h2>測試模式控制中心</h2>
+
+        <p class="muted">
+            主持人可以選擇虛擬玩家代替其執行行動，
+            或開啟獨立玩家視窗。
+        </p>
+
+        <div class="action-area">
+
+            <h3>單一視窗控制</h3>
+
+            <label for="test-player-select">
+                選擇要控制的玩家
+            </label>
+
+            <select id="test-player-select"></select>
+
+            <button id="test-select-player">
+                切換控制玩家
+            </button>
+
+            <p id="test-control-status" class="muted">
+                尚未選擇玩家。
+            </p>
+
+        </div>
+
+        <div class="action-area">
+
+            <h3>多視窗控制</h3>
+
+            <p class="muted">
+                開啟七個獨立視窗，每個視窗代表一名玩家。
+            </p>
+
+            <button id="test-open-all">
+                開啟全部七個玩家視窗
+            </button>
+
+            <button
+                id="test-open-selected"
+                class="secondary"
+            >
+                開啟目前選擇的玩家視窗
+            </button>
+
+        </div>
+
+        <div class="action-area">
+
+            <h3>測試玩家狀態</h3>
+
+            <ul id="test-player-list"></ul>
+
+        </div>
+
+        <div class="action-area">
+
+            <h3>測試遊戲管理</h3>
+
+            <button
+                id="test-reset"
+                class="secondary"
+            >
+                重置測試遊戲
+            </button>
+
+            <p class="muted">
+                重置後會重新分配角色、恢復所有玩家存活，
+                並重置藥水與行動紀錄。
+            </p>
+
+        </div>
+
+    </section>
+
+
+    <!-- ================================================== -->
+    <!-- 遊戲主畫面 -->
+    <!-- ================================================== -->
+
+    <section id="game-panel" class="panel hidden">
+
+        <div class="room-heading">
+
+            <div>
+                <h2>遊戲進行中</h2>
+                <p id="phase-label">等待開始</p>
+            </div>
+
+            <span id="night-label" class="pill"></span>
+
+        </div>
+
+
+        <!-- 玩家身份 -->
+
+        <div id="role-card" class="role-card hidden">
+
+            <p class="muted">你的身份</p>
+
+            <h2 id="my-role"></h2>
+
+            <p id="my-number"></p>
+
+        </div>
+
+
+        <!-- 遊戲訊息 -->
+
+        <p id="game-message" class="message">
+            等待房主操作。
+        </p>
+
+
+        <!-- 玩家狀態 -->
+
+        <div id="players-status"></div>
+
+
+        <!-- ================================================== -->
+        <!-- 狼人行動 -->
+        <!-- ================================================== -->
+
+        <section
+            id="werewolf-area"
+            class="action-area hidden"
+        >
+
+            <h3>狼人行動</h3>
+
+            <p>
+                存活狼人必須選擇同一目標。
+                狼人可以自刀。
+            </p>
+
+            <label for="wolf-target">
+                襲擊目標
+            </label>
+
+            <select id="wolf-target"></select>
+
+            <button id="submit-wolf-target">
+                提交／更改目標
+            </button>
+
+            <p id="wolf-status" class="muted"></p>
+
+        </section>
+
+
+        <!-- ================================================== -->
+        <!-- 女巫行動 -->
+        <!-- ================================================== -->
+
+        <section
+            id="witch-area"
+            class="action-area hidden"
+        >
+
+            <h3>女巫行動</h3>
+
+            <p id="wolf-victim-info"></p>
+
+            <p id="potion-status" class="muted"></p>
+
+            <label class="checkbox-line">
+                <input
+                    type="checkbox"
+                    id="use-antidote"
+                >
+                使用解藥，救狼人襲擊的目標
+            </label>
+
+            <label for="poison-target">
+                毒藥目標（不使用請選「不使用」）
+            </label>
+
+            <select id="poison-target"></select>
+
+            <p class="muted">
+                每晚最多使用一瓶藥；
+                解藥與毒藥整局各限一次。
+                預設第一晚可自救。
+            </p>
+
+            <button id="submit-witch-action">
+                提交女巫行動
+            </button>
+
+        </section>
+
+
+        <!-- ================================================== -->
+        <!-- 預言家行動 -->
+        <!-- ================================================== -->
+
+        <section
+            id="seer-area"
+            class="action-area hidden"
+        >
+
+            <h3>預言家查驗</h3>
+
+            <label for="seer-target">
+                選擇查驗對象
+            </label>
+
+            <select id="seer-target"></select>
+
+            <button id="submit-seer-action">
+                查驗
+            </button>
+
+        </section>
+
+
+        <!-- ================================================== -->
+        <!-- 白天投票 -->
+        <!-- ================================================== -->
+
+        <section
+            id="vote-area"
+            class="action-area hidden"
+        >
+
+            <h3>白天投票</h3>
+
+            <label for="vote-target">
+                投票放逐對象
+            </label>
+
+            <select id="vote-target"></select>
+
+            <button id="submit-vote">
+                提交投票
+            </button>
+
+            <p id="vote-progress" class="muted"></p>
+
+        </section>
+
+
+        <!-- ================================================== -->
+        <!-- 房主操作 -->
+        <!-- ================================================== -->
+
+        <div
+            id="host-controls"
+            class="host-controls hidden"
+        >
+
+            <h3>房主／主持人操作</h3>
+
+            <p class="muted">
+                請依序推進夜晚、白天與投票階段。
+            </p>
+
+            <button id="advance-phase">
+                下一階段
+            </button>
+
+        </div>
+
+    </section>
+
+
+    <!-- ================================================== -->
+    <!-- 遊戲紀錄 -->
+    <!-- ================================================== -->
+
+    <section id="log-panel" class="panel hidden">
+
+        <h2>遊戲紀錄</h2>
+
+        <ul id="game-log"></ul>
+
+    </section>
+
+
+    <!-- ================================================== -->
+    <!-- 提示訊息 -->
+    <!-- ================================================== -->
+
+    <div
+        id="toast"
+        class="toast hidden"
+        role="status"
+    ></div>
+
+</main>
+
+
+<!-- ====================================================== -->
+<!-- JavaScript -->
+<!-- ====================================================== -->
+
+<script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+
+<script src="{{ url_for('static', filename='main.js') }}"></script>
+
+</body>
+</html>
