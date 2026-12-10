@@ -1235,7 +1235,10 @@ $('return-home-game').onclick = () => {
     socket.emit('leave_room', { room_code: roomCode });
 };
 
-$('create-test-room').onclick = createTestRoom;
+const createTestRoomButton = $('create-test-room');
+if (createTestRoomButton) {
+    createTestRoomButton.onclick = createTestRoom;
+}
 
 $('start-game').onclick = () => {
     emitRoom('start_game');
