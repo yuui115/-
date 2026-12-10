@@ -269,6 +269,9 @@ function applyRoomConfig(data) {
     if (typeof data.sheriff_enabled === 'boolean') {
         $('sheriff-enabled').checked = data.sheriff_enabled;
     }
+
+    $('start-game').textContent =
+        `開始遊戲（需 ${playerCount} 名玩家）`;
 }
 
 

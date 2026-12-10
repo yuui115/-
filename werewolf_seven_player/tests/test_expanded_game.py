@@ -158,6 +158,104 @@ class ExpandedGameTests(unittest.TestCase):
         self.assertEqual(game.PLAYER_COUNT, 7)
         self.assertEqual(len(game.TEST_ROLES), 7)
 
+    def test_default_rooms_complete_a_night_and_vote_for_every_player_count(self):
+        for count in range(game.MIN_PLAYER_COUNT, game.MAX_PLAYER_COUNT + 1):
+            with self.subTest(player_count=count):
+                roles = game.default_role_setup(count)
+                host, clients, room = self.create_formal_room(
+                    roles,
+                    sheriff_enabled=False
+                )
+                code = room['code']
+
+                self.assertEqual(room['player_count'], count)
+                self.assertEqual(len(room['players']), count)
+
+                host.emit('advance_phase', {'room_code': code})
+                for _ in range(10):
+                    if room['phase'] != 'night_actions':
+                        break
+
+                    stage = room['night_stage']
+                    if stage == '守衛':
+                        guard_index = roles.index('守衛')
+                        clients[guard_index].emit(
+                            'role_action',
+                            {'room_code': code, 'pass': True}
+                        )
+                    elif stage == '狼人':
+                        target = next(
+                            player for player in room['players']
+                            if player['alive'] and player['role'] == '平民'
+                        )
+                        for index, player in enumerate(room['players']):
+                            if (
+                                player['alive']
+                                and player['role'] in game.WOLF_KILL_ROLES
+                            ):
+                                clients[index].emit(
+                                    'werewolf_action',
+                                    {
+                                        'room_code': code,
+                                        'target_number': target['number']
+                                    }
+                                )
+                    elif stage == '女巫':
+                        witch_index = roles.index('女巫')
+                        clients[witch_index].emit(
+                            'witch_action',
+                            {
+                                'room_code': code,
+                                'use_antidote': False,
+                                'poison_target_number': None
+                            }
+                        )
+                    elif stage == '預言家':
+                        seer_index = roles.index('預言家')
+                        target = next(
+                            player for player in room['players']
+                            if player['alive']
+                            and game.role_faction(room, player) == 'wolf'
+                        )
+                        clients[seer_index].emit(
+                            'seer_action',
+                            {
+                                'room_code': code,
+                                'target_number': target['number']
+                            }
+                        )
+
+                    host.emit('advance_phase', {'room_code': code})
+
+                self.assertEqual(room['phase'], 'day_discussion')
+                self.assertEqual(
+                    sum(not player['alive'] for player in room['players']),
+                    1
+                )
+
+                host.emit('advance_phase', {'room_code': code})
+                self.assertEqual(room['phase'], 'day_vote')
+                wolf = next(
+                    player for player in room['players']
+                    if player['alive']
+                    and game.role_faction(room, player) == 'wolf'
+                )
+                for index, player in enumerate(room['players']):
+                    if player['alive'] and player.get('can_vote', True):
+                        clients[index].emit(
+                            'cast_vote',
+                            {
+                                'room_code': code,
+                                'target_number': wolf['number']
+                            }
+                        )
+                host.emit('advance_phase', {'room_code': code})
+                self.assertEqual(room['phase'], 'day_result')
+
+                host.emit('advance_phase', {'room_code': code})
+                self.assertEqual(room['phase'], 'night_actions')
+                self.assertEqual(room['night_number'], 2)
+
     def test_role_setup_rejects_duplicate_specials_and_unknown_roles(self):
         self.assertFalse(
             game.valid_role_setup(
