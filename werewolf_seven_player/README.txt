@@ -1,5 +1,5 @@
 狼人殺 Online
-
+https://werewolf-online-ughr.onrender.com/
 安裝：在本資料夾開啟終端機，執行 python -m pip install -r requirements.txt
 啟動：python app.py
 瀏覽器開啟 http://127.0.0.1:5000
