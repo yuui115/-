@@ -323,11 +323,12 @@ class FormalReconnectTests(unittest.TestCase):
         self.assertNotIn(seer_sid, self.room['votes'])
 
     def test_test_room_token_claim_remains_separate_from_formal_reconnect(self):
-        self.host.emit(
+        test_host = self.new_client()
+        test_host.emit(
             'create_test_room',
             {'name': 'Test host'}
         )
-        created = self.event(self.host, 'test_room_created')
+        created = self.event(test_host, 'test_room_created')
         token = created['players'][0]['url'].rsplit('/', 1)[-1]
         test_code = created['room_code']
         test_room = game.rooms[test_code]

@@ -1,5 +1,5 @@
 from flask import Flask, jsonify, render_template, request
-from flask_socketio import SocketIO, emit, join_room
+from flask_socketio import SocketIO, close_room, emit, join_room, leave_room
 import os
 import random
 import secrets
@@ -13,24 +13,30 @@ import string
 app = Flask(__name__)
 app.config['APP_ENV'] = os.environ.get(
     'APP_ENV', 'development'
-).lower()
+).strip().lower()
 app.config['ENABLE_TEST_TOOLS'] = app.config['APP_ENV'] != 'production'
-secret_key = os.environ.get('SECRET_KEY')
+secret_key = os.environ.get('SECRET_KEY', '').strip()
 if (
     not secret_key
-    and os.environ.get('APP_ENV', '').lower() == 'production'
+    and app.config['APP_ENV'] == 'production'
 ):
     raise RuntimeError('SECRET_KEY must be configured in production.')
 app.config['SECRET_KEY'] = secret_key or secrets.token_urlsafe(32)
+app.config['DEBUG'] = (
+    app.config['APP_ENV'] == 'development'
+    and os.environ.get('FLASK_DEBUG', 'true').strip().lower()
+    in {'1', 'true', 'yes', 'on'}
+)
 
 cors_origins = [
     origin.strip()
     for origin in os.environ.get('CORS_ALLOWED_ORIGINS', '').split(',')
     if origin.strip()
 ]
+app.config['SOCKETIO_CORS_ALLOWED_ORIGINS'] = cors_origins or None
 socketio = SocketIO(
     app,
-    cors_allowed_origins=cors_origins or None
+    cors_allowed_origins=app.config['SOCKETIO_CORS_ALLOWED_ORIGINS']
 )
 
 rooms = {}
@@ -97,11 +103,9 @@ WOLF_KILL_ROLES = set(WOLF_ROLES) - {'隱狼', '石像鬼'}
 
 def room_code_new():
     """產生不重複的六位房間代碼。"""
-    alphabet = string.ascii_uppercase + string.digits
     while True:
         code = ''.join(
-            secrets.choice(alphabet)
-            for _ in range(6)
+            random.choices(string.ascii_uppercase + string.digits, k=6)
         )
 
         if code not in rooms:
@@ -201,6 +205,11 @@ def player_sid(room, sid):
     )
 
 
+def player_action_sid(player):
+    """取得目前或暫離玩家的行動紀錄識別碼。"""
+    return player.get('detached_sid') or player.get('sid')
+
+
 def player_no(room, number):
     """根據玩家編號取得玩家資料。"""
     try:
@@ -237,6 +246,60 @@ def public_players(room):
 def host_only(room):
     """確認目前連線是否為房主／主持人。"""
     return room['host'] == request.sid
+
+
+def session_has_room_identity(sid, room):
+    """確認 Socket 是否仍綁定正式房間中的主持人或玩家身分。"""
+    return (
+        room.get('host') == sid
+        or room.get('host_detached_sid') == sid
+        or any(
+            player.get('sid') == sid
+            or player.get('detached_sid') == sid
+            for player in room['players']
+        )
+    )
+
+
+def has_room_identity(data, sid):
+    """避免同一個正式房間重連憑證建立或加入其他房間。"""
+    host_token = data.get('host_token')
+    player_token = data.get('player_token')
+
+    for room in rooms.values():
+        if room.get('test_mode'):
+            continue
+
+        if session_has_room_identity(sid, room):
+            return True
+
+        saved_host_token = room.get('host_recovery_token')
+        if (
+            isinstance(host_token, str)
+            and isinstance(saved_host_token, str)
+            and secrets.compare_digest(saved_host_token, host_token)
+        ):
+            return True
+
+        for player in room['players']:
+            saved_player_token = player.get('recovery_token')
+            if (
+                isinstance(player_token, str)
+                and isinstance(saved_player_token, str)
+                and secrets.compare_digest(saved_player_token, player_token)
+            ):
+                return True
+
+    return False
+
+
+def has_identity_in_other_room(sid, room_code):
+    return any(
+        code != room_code
+        and not room.get('test_mode')
+        and session_has_room_identity(sid, room)
+        for code, room in rooms.items()
+    )
 
 
 def error(message):
@@ -610,15 +673,21 @@ def end_if_won(room):
 # ============================================================
 
 def wolves_state(room):
-    """整理所有存活狼人的選擇狀態。"""
-    wolves = alive_wolf_killers(room)
+    """整理存活狼人可見的隊友及襲擊選擇狀態。"""
+    wolves = alive_wolves(room)
+    actors = alive_wolf_killers(room)
+    actor_seats = {
+        player.get('seat_number', player['number'])
+        for player in actors
+    }
 
     choices = []
-    targets = []
+    selected_targets = []
 
     for wolf in wolves:
-        target_number = room['night_actions']['wolf_targets'].get(
-            wolf['sid']
+        action_sid = player_action_sid(wolf)
+        target_number = room['night_actions'].get('wolf_targets', {}).get(
+            action_sid
         )
 
         target = (
@@ -632,17 +701,23 @@ def wolves_state(room):
             target_name = None
         else:
             target_name = target['name']
-            targets.append(target['number'])
+            if wolf.get('seat_number', wolf['number']) in actor_seats:
+                selected_targets.append(target['number'])
 
         choices.append({
             'player_number': wolf['number'],
             'player_name': wolf['name'],
             'target_number': target_number,
-            'target_name': target_name
+            'target_name': target_name,
+            'can_select': (
+                wolf.get('seat_number', wolf['number']) in actor_seats
+            )
         })
 
-    all_selected = bool(wolves) and len(targets) == len(wolves)
-    same_target = all_selected and len(set(targets)) == 1
+    all_selected = bool(actors) and len(selected_targets) == len(actors)
+    same_target = (
+        all_selected and len(set(selected_targets)) == 1
+    )
 
     if same_target:
         status = '所有狼人已選擇相同目標'
@@ -653,11 +728,13 @@ def wolves_state(room):
 
     return {
         'choices': choices,
-        'total_werewolves': len(wolves),
-        'selected_count': len(targets),
+        'total_werewolves': len(actors),
+        'selected_count': len(selected_targets),
         'all_selected': all_selected,
         'same_target': same_target,
-        'agreed_target_number': targets[0] if same_target else None,
+        'agreed_target_number': (
+            selected_targets[0] if same_target else None
+        ),
         'status': status
     }
 
@@ -666,14 +743,15 @@ def broadcast_wolves(room):
     """將狼人選擇狀態同步給存活狼人及主持人。"""
     info = wolves_state(room)
 
-    for player in alive_wolf_killers(room):
-        socketio.emit(
-            'werewolf_action_update',
-            info,
-            to=player['sid']
-        )
+    for player in alive_wolves(room):
+        if player.get('sid'):
+            socketio.emit(
+                'werewolf_action_update',
+                info,
+                to=player['sid']
+            )
 
-    if room['host_mode'] == 'moderator':
+    if room['host_mode'] == 'moderator' and room.get('host'):
         socketio.emit(
             'werewolf_action_update',
             info,
@@ -811,6 +889,14 @@ def alive_wolf_killers(room, exclude=None):
             and player.get('role') != '石像鬼'
             and player.get('seat_number') not in excluded
         )
+    ]
+
+
+def alive_wolves(room):
+    """取得所有存活狼人陣營玩家，包括不參與襲擊的狼人角色。"""
+    return [
+        player for player in room['players']
+        if player['alive'] and role_faction(room, player) == 'wolf'
     ]
 
 
@@ -1170,7 +1256,8 @@ def night_stage_is_ready(room):
         if room['night_number'] == 1 and other_wolves:
             return True
         return all(
-            player['sid'] in room['night_actions']['wolf_targets']
+            player_action_sid(player)
+            in room['night_actions']['wolf_targets']
             for player in actors
         )
 
@@ -1212,7 +1299,8 @@ def emit_role_stage_progress(room):
             role_action_submission(room, player) is not None
             or (
                 room['night_stage'] == '狼人'
-                and player['sid'] in room['night_actions']['wolf_targets']
+                and player_action_sid(player)
+                in room['night_actions']['wolf_targets']
             )
             or (
                 room['night_stage'] == '女巫'
@@ -1791,7 +1879,8 @@ def apply_player_death(room, player, cause):
         )
         voters = [
             voter for voter in room['players']
-            if room['votes'].get(voter['sid']) == player['number']
+            if room['votes'].get(player_action_sid(voter))
+            == player['number']
             and voter['alive']
         ]
         for voter in voters:
@@ -2531,7 +2620,10 @@ def resolve_formal_vote(room):
     counts = {}
     for sid, target_number in room['votes'].items():
         voter = next(
-            (player for player in room['players'] if player['sid'] == sid),
+            (
+                player for player in room['players']
+                if player_action_sid(player) == sid
+            ),
             None
         )
         target = player_no(room, target_number)
@@ -2914,6 +3006,11 @@ def test_player_view(code, token):
 @socketio.on('create_room')
 def create_room(data):
     """建立正式遊戲房間。"""
+    if has_room_identity(data, request.sid):
+        return error(
+            '你仍保留正式房間的身分，請先重連原房，不能建立或加入其他房間。'
+        )
+
     name = (data.get('name') or '').strip()
     mode = data.get('host_mode', 'player')
 
@@ -3059,6 +3156,11 @@ def create_test_room(data):
     """建立測試房間，自動產生七名虛擬玩家。"""
     if not app.config['ENABLE_TEST_TOOLS']:
         return error('正式網站不提供測試房間功能。')
+
+    if has_room_identity(data, request.sid):
+        return error(
+            '你仍保留正式房間的身分，請先重連原房，不能建立或加入其他房間。'
+        )
 
     name = (data.get('name') or '').strip()
 
@@ -3260,6 +3362,11 @@ def test_reset(data):
 @socketio.on('join_room')
 def join_game_room(data):
     """玩家加入正式房間。"""
+    if has_room_identity(data, request.sid):
+        return error(
+            '你仍保留正式房間的身分，請先重連原房，不能建立或加入其他房間。'
+        )
+
     code = (data.get('room_code') or '').strip().upper()
     name = (data.get('player_name') or '').strip()
 
@@ -3326,7 +3433,11 @@ def formal_reconnect(data):
     code = (data.get('room_code') or '').strip().upper()
     room = rooms.get(code)
 
-    if not room or room.get('test_mode'):
+    if (
+        not room
+        or room.get('test_mode')
+        or has_identity_in_other_room(request.sid, code)
+    ):
         return emit(
             'reconnect_failed',
             {'message': '無法恢復房間，請重新建立或加入房間。'}
@@ -3359,30 +3470,75 @@ def formal_reconnect(data):
         None
     )
 
+    if (
+        player
+        and not host_reconnected
+        and isinstance(room.get('host_recovery_token'), str)
+        and isinstance(player_token, str)
+        and secrets.compare_digest(
+            room['host_recovery_token'],
+            player_token
+        )
+    ):
+        host_reconnected = True
+
     if not host_reconnected and not player:
         return emit(
             'reconnect_failed',
             {'message': '無法恢復房間，請重新建立或加入房間。'}
         )
 
+    if (
+        session_has_room_identity(request.sid, room)
+        and not (
+            (
+                player
+                and request.sid in (
+                    player.get('sid'),
+                    player.get('detached_sid')
+                )
+            )
+            or (
+                host_reconnected
+                and request.sid in (
+                    room.get('host'),
+                    room.get('host_detached_sid')
+                )
+            )
+        )
+    ):
+        return emit(
+            'reconnect_failed',
+            {'message': '此連線已加入其他身分，請先返回目前房間。'}
+        )
+
     join_room(code)
 
     if player:
-        previous_sid = player['sid']
+        previous_sid = player.get('detached_sid') or player.get('sid')
+        if previous_sid and previous_sid != request.sid:
+            leave_room(code, sid=previous_sid)
         player['sid'] = request.sid
+        player.pop('detached_sid', None)
 
-        if previous_sid in room['votes']:
+        if previous_sid and previous_sid in room['votes']:
             room['votes'][request.sid] = room['votes'].pop(previous_sid)
 
         wolf_targets = room['night_actions'].get('wolf_targets', {})
-        if previous_sid in wolf_targets:
+        if previous_sid and previous_sid in wolf_targets:
             wolf_targets[request.sid] = wolf_targets.pop(previous_sid)
         sheriff_votes = room.get('sheriff_votes', {})
-        if previous_sid in sheriff_votes:
+        if previous_sid and previous_sid in sheriff_votes:
             sheriff_votes[request.sid] = sheriff_votes.pop(previous_sid)
 
     if host_reconnected:
+        previous_host_sid = (
+            room.get('host_detached_sid') or room.get('host')
+        )
+        if previous_host_sid and previous_host_sid != request.sid:
+            leave_room(code, sid=previous_host_sid)
         room['host'] = request.sid
+        room.pop('host_detached_sid', None)
 
     private_state = (
         player_reconnect_state(room, player)
@@ -3433,7 +3589,7 @@ def formal_reconnect(data):
                 'vote_progress',
                 {
                     'voted': sum(
-                        candidate['sid'] in room['votes']
+                        player_action_sid(candidate) in room['votes']
                         for candidate in alive_players
                     ),
                     'total': len(alive_players),
@@ -3444,25 +3600,26 @@ def formal_reconnect(data):
         if room['phase'] == 'night_wolves':
             if (
                 player
-                and player.get('role') == '狼人'
                 and player['alive']
+                and role_faction(room, player) == 'wolf'
             ):
-                emit(
-                    'werewolf_targets',
-                    {
-                        'targets': [
-                            {
-                                'number': target['number'],
-                                'name': target['name']
-                            }
-                            for target in room['players']
-                            if target['alive']
-                        ],
-                        'current_target': room['night_actions'][
-                            'wolf_targets'
-                        ].get(player['sid'])
-                    }
-                )
+                if is_wolf_kill_stage(room, player):
+                    emit(
+                        'werewolf_targets',
+                        {
+                            'targets': [
+                                {
+                                    'number': target['number'],
+                                    'name': target['name']
+                                }
+                                for target in room['players']
+                                if target['alive']
+                            ],
+                            'current_target': room['night_actions'][
+                                'wolf_targets'
+                            ].get(player['sid'])
+                        }
+                    )
 
                 emit('werewolf_action_update', wolves_state(room))
 
@@ -3583,7 +3740,6 @@ def formal_reconnect(data):
                             ].get(player['sid'])
                         }
                     )
-                    emit('werewolf_action_update', wolves_state(room))
                 elif stage == '女巫':
                     wolf_target = seat_player(
                         room,
@@ -3624,6 +3780,14 @@ def formal_reconnect(data):
                 else:
                     send_role_action_prompt(room, player)
 
+            if (
+                stage == '狼人'
+                and player
+                and player['alive']
+                and role_faction(room, player) == 'wolf'
+            ):
+                emit('werewolf_action_update', wolves_state(room))
+
         if room['phase'] == 'death_action':
             active = room.get('active_death_action')
             actor = seat_player(room, active['seat_number']) if active else None
@@ -3659,6 +3823,103 @@ def formal_reconnect(data):
                 {'targets': living_target_options(room)}
             )
 
+    broadcast_state(room)
+
+
+@socketio.on('leave_room')
+def return_home_from_room(data):
+    """離開大廳，或在遊戲中暫時離開並保留可重連席位。"""
+    code = (data.get('room_code') or '').strip().upper()
+    room = rooms.get(code)
+
+    if not room or room.get('test_mode'):
+        return error('正式房間不存在！')
+
+    player = player_sid(room, request.sid)
+    is_host = room.get('host') == request.sid
+    if not player and not is_host:
+        return error('你目前不在這個房間裡。')
+
+    if room['started']:
+        if player:
+            player['detached_sid'] = player['sid']
+            player['sid'] = (
+                f'detached:{secrets.token_urlsafe(24)}'
+            )
+        if is_host:
+            room['host_detached_sid'] = request.sid
+            room['host'] = f'detached:{secrets.token_urlsafe(24)}'
+
+        emit(
+            'returned_home',
+            {'room_code': code, 'preserved': True}
+        )
+        leave_room(code)
+
+        if (
+            room['phase'] == 'night_wolves'
+            or (
+                room['phase'] == 'night_actions'
+                and room.get('night_stage') == '狼人'
+            )
+        ):
+            broadcast_wolves(room)
+        return
+
+    closes_room = False
+    was_host = is_host or bool(player and player.get('is_host'))
+    if player:
+        room['players'].remove(player)
+        for number, remaining in enumerate(room['players'], start=1):
+            remaining['number'] = number
+            remaining['seat_number'] = number
+
+    if was_host:
+        if room['host_mode'] == 'player' and room['players']:
+            new_host = room['players'][0]
+            room['host'] = new_host['sid']
+            room['host_recovery_token'] = new_host['recovery_token']
+            for candidate in room['players']:
+                candidate['is_host'] = candidate is new_host
+            socketio.emit(
+                'lobby_host_changed',
+                {
+                    'room_code': code,
+                    'player_number': new_host['number'],
+                    'is_host': True,
+                    'host_mode': room['host_mode'],
+                    'players': public_players(room),
+                    'phase': room['phase'],
+                    'player_count': room['player_count'],
+                    'role_setup': room['role_setup'],
+                    'sheriff_enabled': room['sheriff_enabled']
+                },
+                to=new_host['sid']
+            )
+        else:
+            closes_room = True
+
+    emit(
+        'returned_home',
+        {'room_code': code, 'preserved': False}
+    )
+    leave_room(code)
+
+    if closes_room:
+        socketio.emit(
+            'room_closed',
+            {'message': '房主已離開，大廳已關閉。'},
+            to=code
+        )
+        close_room(code)
+        rooms.pop(code, None)
+        return
+
+    socketio.emit(
+        'player_list_update',
+        {'players': public_players(room)},
+        to=code
+    )
     broadcast_state(room)
 
 
@@ -3915,7 +4176,7 @@ def advance_phase(data):
                 if player['alive'] and player.get('can_vote', True)
             ]
             if any(
-                player['sid'] not in room['sheriff_votes']
+                player_action_sid(player) not in room['sheriff_votes']
                 for player in eligible
             ):
                 return error('還有存活玩家尚未投出警長票！')
@@ -4036,7 +4297,7 @@ def advance_phase(data):
         ]
 
         if any(
-            player['sid'] not in room['votes']
+            player_action_sid(player) not in room['votes']
             for player in alive_players
         ):
             return error('還有存活玩家尚未投票！')
@@ -4067,9 +4328,21 @@ def get_werewolf_targets(data):
     if (
         not player
         or not player['alive']
-        or not is_wolf_kill_stage(room, player)
+        or role_faction(room, player) != 'wolf'
+        or not (
+            room['phase'] == 'night_wolves'
+            or (
+                room['phase'] == 'night_actions'
+                and room.get('night_stage') == '狼人'
+            )
+        )
     ):
-        return error('只有存活的狼人才可以選擇目標！')
+        return error('只有狼人行動階段的存活狼人可以查看行動面板！')
+
+    emit('werewolf_action_update', wolves_state(room))
+
+    if not is_wolf_kill_stage(room, player):
+        return
 
     emit(
         'werewolf_targets',
@@ -4095,8 +4368,6 @@ def get_werewolf_targets(data):
             )
         }
     )
-
-    emit('werewolf_action_update', wolves_state(room))
 
 
 @socketio.on('werewolf_action')
@@ -4493,5 +4764,5 @@ if __name__ == '__main__':
         app,
         host=os.environ.get('HOST', '127.0.0.1'),
         port=int(os.environ.get('PORT', '5000')),
-        debug=os.environ.get('FLASK_DEBUG', 'true').lower() == 'true'
+        debug=app.config['DEBUG']
     )

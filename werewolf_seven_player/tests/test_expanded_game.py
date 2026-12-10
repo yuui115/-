@@ -316,9 +316,6 @@ class ExpandedGameTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         html = response.get_data(as_text=True)
-        self.assertRegex(html, r'建立房間\s*</button>')
-        self.assertIn('加入現有房間', html)
-        self.assertIn('id="room-code"', html)
         self.assertIn('value="18"', html)
         self.assertIn('id="role-setup-fields"', html)
         self.assertIn('id="sheriff-enabled"', html)

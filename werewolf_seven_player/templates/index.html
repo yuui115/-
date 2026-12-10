@@ -48,26 +48,19 @@
         <div class="button-row">
 
             <button id="create-player-room">
-                建立房間
+                建立房間（房主參與）
             </button>
 
             <button
                 id="create-moderator-room"
                 class="secondary"
             >
-                建立主持人房間（主持人不參與遊戲）
+                建立房間（主持人模式）
             </button>
 
         </div>
 
-        <p class="muted">
-            輸入暱稱後點「建立房間」，系統會直接建立房間並自動產生代碼；
-            進入房間後即可查看並分享代碼。
-        </p>
-
         <hr>
-
-        <h3>加入現有房間</h3>
 
         <label for="room-code-input">房間代碼</label>
 
@@ -79,6 +72,10 @@
 
         <button id="join-room">
             加入房間
+        </button>
+
+        <button id="reconnect-room" class="secondary hidden">
+            重連保留中的房間
         </button>
 
         <hr>
@@ -116,12 +113,20 @@
                 <p id="room-meta"></p>
             </div>
 
-            <button
-                id="copy-room-code"
-                class="secondary"
-            >
-                複製代碼
-            </button>
+            <div class="button-row">
+                <button
+                    id="copy-room-code"
+                    class="secondary"
+                >
+                    複製代碼
+                </button>
+                <button
+                    id="return-home-room"
+                    class="secondary"
+                >
+                    離開大廳並返回首頁
+                </button>
+            </div>
 
         </div>
 
@@ -267,7 +272,12 @@
                 <p id="phase-label">等待開始</p>
             </div>
 
-            <span id="night-label" class="pill"></span>
+            <div class="button-row">
+                <span id="night-label" class="pill"></span>
+                <button id="return-home-game" class="secondary">
+                    返回首頁（保留本局席位）
+                </button>
+            </div>
 
         </div>
 
@@ -324,6 +334,7 @@
             </button>
 
             <p id="wolf-status" class="muted"></p>
+            <ul id="wolf-choice-list" aria-live="polite"></ul>
 
         </section>
 
